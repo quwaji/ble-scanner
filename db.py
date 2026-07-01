@@ -10,6 +10,10 @@ def now_iso() -> str:
 def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    # WAL + a busy timeout so the always-on web reader and the periodic survey
+    # writer (separate processes) don't block/"database is locked" each other.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     _init(conn)
     return conn
 

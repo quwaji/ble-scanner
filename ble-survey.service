@@ -1,0 +1,13 @@
+[Unit]
+Description=BLE active survey (one-shot)
+After=bluetooth.target
+Wants=bluetooth.target
+
+[Service]
+Type=oneshot
+User=qatester
+WorkingDirectory=/home/qatester/ble_scanner
+# One active-scan burst, record a summary row, exit. Fresh process each run =
+# clean BlueZ/D-Bus teardown between samples. Tune the burst length with
+# Environment=BLE_SCAN_DURATION=60 if you want a bigger grab.
+ExecStart=/usr/bin/python3 survey.py

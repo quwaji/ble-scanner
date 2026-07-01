@@ -1,13 +1,13 @@
 [Unit]
-Description=BLE Scanner
-After=network-online.target bluetooth.target
+Description=BLE Scanner Web UI
+After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=pi
-WorkingDirectory=/home/pi/ble_scanner
-ExecStartPre=/usr/sbin/rfkill unblock bluetooth
-ExecStartPre=/bin/sh -c 'for i in 1 2 3 4 5; do hciconfig hci0 up 2>/dev/null && break; sleep 2; done'
+# BLE scanning is done separately by ble-survey.timer (survey.py); this unit
+# only serves the web UI, so it never touches Bluetooth and cannot wedge.
+User=qatester
+WorkingDirectory=/home/qatester/ble_scanner
 ExecStart=/usr/bin/python3 main.py
 Restart=on-failure
 RestartSec=10
