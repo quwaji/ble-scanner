@@ -7,7 +7,15 @@ Wants=bluetooth.target
 Type=oneshot
 User=qatester
 WorkingDirectory=/home/qatester/ble_scanner
-# One active-scan burst, record a summary row, exit. Fresh process each run =
-# clean BlueZ/D-Bus teardown between samples. Tune the burst length with
+TimeoutStartSec=180
+# Restart BlueZ before every survey so each run starts from a clean adapter.
+# High device density can persistently wedge the controller (a mere process
+# restart does NOT clear it — only restarting bluetoothd does), so doing it here
+# auto-recovers from a commute-density wedge without any manual intervention.
+# The `+` runs these as root regardless of User=. Give the adapter time to come
+# back up before scanning (raise the sleep if the first scan still returns 0).
+ExecStartPre=+/usr/sbin/rfkill unblock bluetooth
+ExecStartPre=+/bin/sh -c 'systemctl restart bluetooth; sleep 8'
+# One active-scan burst, record a summary row, exit. Tune the burst length with
 # Environment=BLE_SCAN_DURATION=60 if you want a bigger grab.
 ExecStart=/usr/bin/python3 survey.py
