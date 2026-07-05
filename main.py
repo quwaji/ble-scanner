@@ -14,12 +14,9 @@ def setup_logging() -> None:
     )
     sh = logging.StreamHandler(sys.stdout)
     sh.setFormatter(fmt)
-    wh = webui.WebLogHandler()
-    wh.setFormatter(fmt)
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(sh)
-    root.addHandler(wh)
 
 
 def main() -> None:

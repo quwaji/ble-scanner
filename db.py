@@ -55,11 +55,13 @@ def _init(conn: sqlite3.Connection) -> None:
     cols = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
     if "lost_notified" not in cols:
         conn.execute("ALTER TABLE devices ADD COLUMN lost_notified INTEGER NOT NULL DEFAULT 0")
-    # migrate existing scan_sessions that lack the RSSI-bucket columns
+    # migrate existing scan_sessions that lack the RSSI-bucket or note columns
     session_cols = [row[1] for row in conn.execute("PRAGMA table_info(scan_sessions)")]
     for col in ("near", "medium", "far"):
         if col not in session_cols:
             conn.execute(f"ALTER TABLE scan_sessions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+    if "note" not in session_cols:
+        conn.execute("ALTER TABLE scan_sessions ADD COLUMN note TEXT NOT NULL DEFAULT ''")
     conn.execute(
         "INSERT OR IGNORE INTO app_state (key, value) VALUES ('session_start', ?)",
         (now_iso(),),
@@ -208,6 +210,59 @@ def get_scan_history(conn: sqlite3.Connection, hours: int = 3) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def get_sessions(
+    conn: sqlite3.Connection, before_id: int | None = None, limit: int = 50
+) -> list[dict]:
+    """Return up to `limit` sessions with id < before_id, newest first.
+
+    Pass before_id=None to fetch the most recent records.
+    """
+    if before_id is None:
+        rows = conn.execute(
+            "SELECT id, timestamp, device_count, near, medium, far, note FROM scan_sessions "
+            "ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id, timestamp, device_count, near, medium, far, note FROM scan_sessions "
+            "WHERE id < ? ORDER BY id DESC LIMIT ?",
+            (before_id, limit),
+        ).fetchall()
+    return [
+        {"id": r["id"], "t": r["timestamp"], "c": r["device_count"],
+         "n": r["near"], "m": r["medium"], "f": r["far"], "note": r["note"]}
+        for r in rows
+    ]
+
+
+def get_sessions_after(
+    conn: sqlite3.Connection, after_id: int, limit: int = 50
+) -> list[dict]:
+    """Return up to `limit` sessions with id > after_id, newest first.
+
+    Used to prepend newly-arrived rows without re-fetching the whole list.
+    """
+    rows = conn.execute(
+        "SELECT id, timestamp, device_count, near, medium, far, note FROM scan_sessions "
+        "WHERE id > ? ORDER BY id DESC LIMIT ?",
+        (after_id, limit),
+    ).fetchall()
+    return [
+        {"id": r["id"], "t": r["timestamp"], "c": r["device_count"],
+         "n": r["near"], "m": r["medium"], "f": r["far"], "note": r["note"]}
+        for r in rows
+    ]
+
+
+def update_session_note(conn: sqlite3.Connection, session_id: int, note: str) -> None:
+    conn.execute(
+        "UPDATE scan_sessions SET note = ? WHERE id = ?",
+        (note, session_id),
+    )
+    conn.commit()
 
 
 def reset_session(conn: sqlite3.Connection) -> None:
