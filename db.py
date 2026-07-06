@@ -10,6 +10,10 @@ def now_iso() -> str:
 def connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
+    # WAL + a busy timeout so the always-on web reader and the periodic survey
+    # writer (separate processes) don't block/"database is locked" each other.
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     _init(conn)
     return conn
 
@@ -36,7 +40,10 @@ def _init(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS scan_sessions (
             id           INTEGER PRIMARY KEY AUTOINCREMENT,
             timestamp    TEXT NOT NULL,
-            device_count INTEGER NOT NULL
+            device_count INTEGER NOT NULL,
+            near         INTEGER NOT NULL DEFAULT 0,
+            medium       INTEGER NOT NULL DEFAULT 0,
+            far          INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS app_state (
@@ -48,6 +55,11 @@ def _init(conn: sqlite3.Connection) -> None:
     cols = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
     if "lost_notified" not in cols:
         conn.execute("ALTER TABLE devices ADD COLUMN lost_notified INTEGER NOT NULL DEFAULT 0")
+    # migrate existing scan_sessions that lack the RSSI-bucket columns
+    session_cols = [row[1] for row in conn.execute("PRAGMA table_info(scan_sessions)")]
+    for col in ("near", "medium", "far"):
+        if col not in session_cols:
+            conn.execute(f"ALTER TABLE scan_sessions ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
     conn.execute(
         "INSERT OR IGNORE INTO app_state (key, value) VALUES ('session_start', ?)",
         (now_iso(),),
@@ -135,15 +147,26 @@ def record_window(
     return new_macs, lost
 
 
+def record_scan_summary(
+    conn: sqlite3.Connection, total: int, near: int, medium: int, far: int
+) -> None:
+    """Record one scan window as a single summary row (total + RSSI buckets).
+
+    Active-summary mode keeps no per-device rows, so this is the only write per
+    window — cheap and bounded regardless of how many devices were seen.
+    """
+    conn.execute(
+        "INSERT INTO scan_sessions (timestamp, device_count, near, medium, far) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (now_iso(), total, near, medium, far),
+    )
+    conn.commit()
+
+
 def get_stats(conn: sqlite3.Connection) -> dict:
     session_start = conn.execute(
         "SELECT value FROM app_state WHERE key = 'session_start'"
     ).fetchone()["value"]
-
-    total = conn.execute(
-        "SELECT COUNT(DISTINCT mac) as c FROM scan_events WHERE timestamp >= ?",
-        (session_start,),
-    ).fetchone()["c"]
 
     peak_row = conn.execute(
         "SELECT device_count, timestamp FROM scan_sessions"
@@ -152,26 +175,39 @@ def get_stats(conn: sqlite3.Connection) -> dict:
     ).fetchone()
 
     latest_row = conn.execute(
-        "SELECT device_count, timestamp FROM scan_sessions ORDER BY id DESC LIMIT 1"
+        "SELECT device_count, timestamp, near, medium, far "
+        "FROM scan_sessions ORDER BY id DESC LIMIT 1"
     ).fetchone()
 
     return {
         "session_start": session_start,
-        "total_devices": total,
         "peak_count": peak_row["device_count"] if peak_row else 0,
         "peak_time": peak_row["timestamp"] if peak_row else None,
         "latest_count": latest_row["device_count"] if latest_row else 0,
         "latest_time": latest_row["timestamp"] if latest_row else None,
+        "latest_near": latest_row["near"] if latest_row else 0,
+        "latest_medium": latest_row["medium"] if latest_row else 0,
+        "latest_far": latest_row["far"] if latest_row else 0,
     }
 
 
 def get_scan_history(conn: sqlite3.Connection, hours: int = 3) -> list[dict]:
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     rows = conn.execute(
-        "SELECT timestamp, device_count FROM scan_sessions WHERE timestamp >= ? ORDER BY timestamp",
+        "SELECT timestamp, device_count, near, medium, far "
+        "FROM scan_sessions WHERE timestamp >= ? ORDER BY timestamp",
         (cutoff,),
     ).fetchall()
-    return [{"t": row["timestamp"], "c": row["device_count"]} for row in rows]
+    return [
+        {
+            "t": row["timestamp"],
+            "c": row["device_count"],
+            "n": row["near"],
+            "m": row["medium"],
+            "f": row["far"],
+        }
+        for row in rows
+    ]
 
 
 def reset_session(conn: sqlite3.Connection) -> None:

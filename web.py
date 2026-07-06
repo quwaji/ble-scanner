@@ -87,7 +87,7 @@ async function fetchAll() {
     document.getElementById('stats').innerHTML =
       `<div class="stat"><div class="label">計測開始</div><div class="value" style="font-size:0.9em">${fmt(s.session_start)}</div></div>` +
       `<div class="stat"><div class="label">直近スキャン</div><div class="value">${s.latest_count}</div><div class="sub">${fmt(s.latest_time)}</div></div>` +
-      `<div class="stat"><div class="label">累積検出デバイス数</div><div class="value">${s.total_devices}</div></div>` +
+      `<div class="stat"><div class="label">直近の内訳 (near / med / far)</div><div class="value" style="font-size:1.2em">${s.latest_near} / ${s.latest_medium} / ${s.latest_far}</div><div class="sub">&gt;-60 / -60〜-80 / ≤-80 dBm</div></div>` +
       `<div class="stat"><div class="label">ピーク</div><div class="value">${s.peak_count}</div><div class="sub">${fmt(s.peak_time)}</div></div>`;
     const el = document.getElementById('log');
     const atBottom = el.scrollHeight - el.scrollTop <= el.clientHeight + 60;
@@ -171,7 +171,8 @@ function renderChart() {
     cur.setAttribute('x1', p[0]); cur.setAttribute('x2', p[0]); cur.removeAttribute('display');
     dot.setAttribute('cx', p[0]); dot.setAttribute('cy', p[1]); dot.removeAttribute('display');
     tip.style.display = 'block';
-    tip.textContent = new Date(histData[ni].t).toLocaleTimeString('ja-JP') + '  ' + histData[ni].c + '台';
+    const d = histData[ni];
+    tip.textContent = new Date(d.t).toLocaleTimeString('ja-JP') + '  ' + d.c + '台 (near ' + d.n + ' / med ' + d.m + ' / far ' + d.f + ')';
     tip.style.left = (e.clientX - r.left + 12) + 'px';
     tip.style.top = (e.clientY - r.top - 28) + 'px';
   });

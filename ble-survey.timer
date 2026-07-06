@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the BLE active survey periodically
+
+[Timer]
+# First run 1 min after boot, then every 5 min. systemd won't start a new run
+# while the previous ble-survey.service is still active, so runs never overlap.
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

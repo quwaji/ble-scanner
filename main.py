@@ -4,7 +4,6 @@ import sys
 
 import config
 import db
-import scanner
 import web as webui
 
 
@@ -36,10 +35,10 @@ def main() -> None:
 
 
 async def _run(conn) -> None:
-    await asyncio.gather(
-        webui.run_server(conn),
-        scanner.scan_loop(conn),
-    )
+    # Web UI only. BLE scanning runs as a separate one-shot process (survey.py),
+    # launched periodically by a systemd timer / cron, so a scan issue can never
+    # take the web UI down.
+    await webui.run_server(conn)
 
 
 if __name__ == "__main__":
