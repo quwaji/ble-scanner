@@ -5,8 +5,8 @@ Wants=bluetooth.target
 
 [Service]
 Type=oneshot
-User=qatester
-WorkingDirectory=/home/qatester/ble_scanner
+User=pi
+WorkingDirectory=/home/pi/ble_scanner
 TimeoutStartSec=180
 # Restart BlueZ before every survey so each run starts from a clean adapter.
 # High device density can persistently wedge the controller (a mere process
