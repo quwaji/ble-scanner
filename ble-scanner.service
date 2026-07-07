@@ -6,8 +6,8 @@ Wants=network-online.target
 [Service]
 # BLE scanning is done separately by ble-survey.timer (survey.py); this unit
 # only serves the web UI, so it never touches Bluetooth and cannot wedge.
-User=qatester
-WorkingDirectory=/home/qatester/ble_scanner
+User=pi
+WorkingDirectory=/home/pi/ble_scanner
 ExecStart=/usr/bin/python3 main.py
 Restart=on-failure
 RestartSec=10
