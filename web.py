@@ -1,12 +1,9 @@
 import asyncio
 import logging
-from collections import deque
 
 from aiohttp import web
 
 import db
-
-LOG_BUFFER: deque[str] = deque(maxlen=200)
 
 _HTML = """<!DOCTYPE html>
 <html lang="ja">
@@ -34,7 +31,20 @@ _HTML = """<!DOCTYPE html>
   .chart-wrap { position: relative; }
   #chart { display: block; width: 100%; height: 160px; }
   .tip { position: absolute; background: #2a2a2a; border: 1px solid #555; border-radius: 4px; padding: 3px 8px; font-size: 0.72em; pointer-events: none; display: none; white-space: nowrap; color: #eee; }
-  #log { background: #000; border: 1px solid #2a2a2a; border-radius: 6px; padding: 12px; height: 50vh; overflow-y: auto; font-size: 0.76em; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+  .session-section { background: #1e1e1e; border: 1px solid #333; border-radius: 6px; overflow: hidden; }
+  .session-section table { width: 100%; border-collapse: collapse; font-size: 0.78em; }
+  .session-section thead th { padding: 7px 10px; text-align: left; color: #888; font-weight: normal; border-bottom: 1px solid #2a2a2a; white-space: nowrap; }
+  .session-section tbody tr:hover { background: #252525; }
+  .session-section td { padding: 5px 10px; border-bottom: 1px solid #1a1a1a; vertical-align: middle; }
+  .td-time { white-space: nowrap; color: #aaa; }
+  .td-count { text-align: right; color: #7cf; font-weight: bold; }
+  .td-bucket { text-align: right; color: #666; white-space: nowrap; }
+  .td-note { width: 100%; }
+  .note-input { background: transparent; border: none; color: #eee; font-family: monospace; font-size: 1em; width: 100%; outline: none; padding: 0; }
+  .note-input::placeholder { color: #444; }
+  .note-input:focus { background: #111; border-radius: 3px; padding: 1px 4px; }
+  #sentinel { height: 1px; }
+  .loading { text-align: center; color: #555; padding: 10px; font-size: 0.75em; }
 </style>
 </head>
 <body>
@@ -50,7 +60,7 @@ _HTML = """<!DOCTYPE html>
       <option value="60">60s</option>
     </select>
   </label>
-  <button onclick="fetchAll()">今すぐ更新</button>
+  <button onclick="fetchStats()">今すぐ更新</button>
   <button class="reset" onclick="doReset()">セッションリセット</button>
   <span class="updated" id="updated"></span>
 </div>
@@ -68,35 +78,123 @@ _HTML = """<!DOCTYPE html>
     <div class="tip" id="tip"></div>
   </div>
 </div>
-<div id="log"></div>
+<div class="session-section">
+  <table>
+    <thead><tr>
+      <th class="td-time">時刻</th>
+      <th class="td-count">台数</th>
+      <th class="td-bucket">near&nbsp;/&nbsp;med&nbsp;/&nbsp;far</th>
+      <th>メモ</th>
+    </tr></thead>
+    <tbody id="session-body"></tbody>
+  </table>
+  <div id="sentinel"></div>
+  <div class="loading" id="loading" style="display:none">読み込み中...</div>
+</div>
 <script>
 let timer = null;
 let histData = [];
+let oldestId = null;
+let allLoaded = false;
+let loadingMore = false;
 
 function fmt(iso) {
   if (!iso) return '-';
   return new Date(iso).toLocaleString('ja-JP', {timeZone: 'Asia/Tokyo'});
 }
+function fmtTime(iso) {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  return d.toLocaleDateString('ja-JP', {timeZone:'Asia/Tokyo', month:'2-digit', day:'2-digit'})
+    + ' ' + d.toLocaleTimeString('ja-JP', {timeZone:'Asia/Tokyo', hour:'2-digit', minute:'2-digit', second:'2-digit'});
+}
 
-async function fetchAll() {
+async function fetchStats() {
   try {
-    const [s, lines] = await Promise.all([
-      fetch('/api/stats').then(r => r.json()),
-      fetch('/api/logs').then(r => r.json()),
-    ]);
+    const s = await fetch('/api/stats').then(r => r.json());
     document.getElementById('stats').innerHTML =
       `<div class="stat"><div class="label">計測開始</div><div class="value" style="font-size:0.9em">${fmt(s.session_start)}</div></div>` +
       `<div class="stat"><div class="label">直近スキャン</div><div class="value">${s.latest_count}</div><div class="sub">${fmt(s.latest_time)}</div></div>` +
       `<div class="stat"><div class="label">直近の内訳 (near / med / far)</div><div class="value" style="font-size:1.2em">${s.latest_near} / ${s.latest_medium} / ${s.latest_far}</div><div class="sub">&gt;-60 / -60〜-80 / ≤-80 dBm</div></div>` +
       `<div class="stat"><div class="label">ピーク</div><div class="value">${s.peak_count}</div><div class="sub">${fmt(s.peak_time)}</div></div>`;
-    const el = document.getElementById('log');
-    const atBottom = el.scrollHeight - el.scrollTop <= el.clientHeight + 60;
-    el.textContent = lines.join('\\n');
-    if (atBottom) el.scrollTop = el.scrollHeight;
     document.getElementById('updated').textContent = '更新: ' + new Date().toLocaleTimeString('ja-JP');
   } catch(e) { console.error(e); }
   fetchHistory();
+  prependNewRows();
 }
+
+// --- session list ---
+
+function makeRow(row) {
+  const tr = document.createElement('tr');
+  tr.dataset.id = row.id;
+  const near = row.n ?? 0, med = row.m ?? 0, far = row.f ?? 0;
+  tr.innerHTML =
+    `<td class="td-time">${fmtTime(row.t)}</td>` +
+    `<td class="td-count">${row.c}</td>` +
+    `<td class="td-bucket">${near}&nbsp;/&nbsp;${med}&nbsp;/&nbsp;${far}</td>` +
+    `<td class="td-note"><input class="note-input" placeholder="メモを追加..." value="${escHtml(row.note || '')}"></td>`;
+  const input = tr.querySelector('.note-input');
+  let saved = input.value;
+  input.addEventListener('blur', async () => {
+    if (input.value === saved) return;
+    saved = input.value;
+    await fetch('/api/sessions/' + row.id + '/note', {
+      method: 'PATCH',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({note: input.value}),
+    });
+  });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
+  return tr;
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+let newestId = null;
+
+async function prependNewRows() {
+  // Fetch sessions newer than what we have (or initial load if table is empty)
+  const tbody = document.getElementById('session-body');
+  const url = newestId ? '/api/sessions?after_id=' + newestId : '/api/sessions';
+  try {
+    const rows = await fetch(url).then(r => r.json());
+    if (rows.length === 0) return;
+    // rows arrive newest-first; insert newest at top
+    const frag = document.createDocumentFragment();
+    rows.forEach(r => frag.appendChild(makeRow(r)));
+    tbody.insertBefore(frag, tbody.firstChild);
+    newestId = rows[0].id;
+    if (oldestId === null) oldestId = rows[rows.length - 1].id;
+  } catch(e) { console.error(e); }
+}
+
+async function loadOlderRows() {
+  if (allLoaded || loadingMore || oldestId === null) return;
+  loadingMore = true;
+  document.getElementById('loading').style.display = 'block';
+  try {
+    const rows = await fetch('/api/sessions?before_id=' + oldestId).then(r => r.json());
+    if (rows.length === 0) { allLoaded = true; return; }
+    const tbody = document.getElementById('session-body');
+    rows.forEach(r => tbody.appendChild(makeRow(r)));
+    oldestId = rows[rows.length - 1].id;
+  } catch(e) { console.error(e); }
+  finally {
+    loadingMore = false;
+    document.getElementById('loading').style.display = 'none';
+  }
+}
+
+// Intersection Observer: fire when sentinel scrolls into view
+const observer = new IntersectionObserver(entries => {
+  if (entries[0].isIntersecting) loadOlderRows();
+}, {rootMargin: '200px'});
+observer.observe(document.getElementById('sentinel'));
+
+// --- chart ---
 
 async function fetchHistory() {
   const hours = document.getElementById('histHours').value;
@@ -181,10 +279,12 @@ function renderChart() {
   });
 }
 
+// --- timer / reset ---
+
 function setTimer() {
   if (timer) clearInterval(timer);
   const v = parseInt(document.getElementById('interval').value);
-  if (v > 0) timer = setInterval(fetchAll, v * 1000);
+  if (v > 0) timer = setInterval(fetchStats, v * 1000);
 }
 
 document.getElementById('interval').addEventListener('change', setTimer);
@@ -192,19 +292,14 @@ document.getElementById('interval').addEventListener('change', setTimer);
 async function doReset() {
   if (!confirm('計測開始日時をリセットします。\\nDB内のデータは保持されます。よろしいですか？')) return;
   await fetch('/api/reset', {method: 'POST'});
-  await fetchAll();
+  await fetchStats();
 }
 
-fetchAll();
+fetchStats();
 setTimer();
 </script>
 </body>
 </html>"""
-
-
-class WebLogHandler(logging.Handler):
-    def emit(self, record: logging.LogRecord) -> None:
-        LOG_BUFFER.append(self.format(record))
 
 
 async def run_server(conn, port: int = 8080) -> None:
@@ -212,8 +307,9 @@ async def run_server(conn, port: int = 8080) -> None:
     app["db_conn"] = conn
     app.router.add_get("/", _index)
     app.router.add_get("/api/stats", _stats)
-    app.router.add_get("/api/logs", _logs)
     app.router.add_get("/api/history", _history)
+    app.router.add_get("/api/sessions", _sessions)
+    app.router.add_patch("/api/sessions/{id}/note", _session_note)
     app.router.add_post("/api/reset", _reset)
     runner = web.AppRunner(app)
     await runner.setup()
@@ -231,13 +327,30 @@ async def _stats(request: web.Request) -> web.Response:
     return web.json_response(db.get_stats(request.app["db_conn"]))
 
 
-async def _logs(request: web.Request) -> web.Response:
-    return web.json_response(list(LOG_BUFFER))
-
-
 async def _history(request: web.Request) -> web.Response:
     hours = int(request.rel_url.query.get("hours", 3))
     return web.json_response(db.get_scan_history(request.app["db_conn"], hours))
+
+
+async def _sessions(request: web.Request) -> web.Response:
+    q = request.rel_url.query
+    limit = min(int(q.get("limit", 50)), 200)
+    before_id = int(q["before_id"]) if "before_id" in q else None
+    after_id = int(q["after_id"]) if "after_id" in q else None
+    conn = request.app["db_conn"]
+    if after_id is not None:
+        rows = db.get_sessions_after(conn, after_id, limit)
+    else:
+        rows = db.get_sessions(conn, before_id, limit)
+    return web.json_response(rows)
+
+
+async def _session_note(request: web.Request) -> web.Response:
+    session_id = int(request.match_info["id"])
+    body = await request.json()
+    note = str(body.get("note", ""))[:500]
+    db.update_session_note(request.app["db_conn"], session_id, note)
+    return web.json_response({"ok": True})
 
 
 async def _reset(request: web.Request) -> web.Response:
