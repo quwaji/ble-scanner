@@ -7,6 +7,8 @@ Raspberry Pi + USB BLEドングルで動作する（bleakが対応するLinux / 
 という動機で作成。モバイルバッテリー + Raspberry Pi で持ち歩けば、
 通勤電車・商業施設・オフィスなどの電波環境をそのまま記録できる。
 
+<img align="center" width="959" height="960" alt="IMG_3272" src="https://github.com/user-attachments/assets/e53e7a0e-14ba-4abd-8738-ac88dd50d255" />
+
 ## 機能
 
 - **定期スキャン**: アクティブスキャンを定期実行し、検出台数をSQLiteに記録
